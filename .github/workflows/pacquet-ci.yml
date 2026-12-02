@@ -178,6 +178,7 @@ jobs:
     name: Rust CI / Test / ${{ matrix.os_label }}
     permissions:
       contents: read
+      id-token: write
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true') }}
     # Build the nextest artifacts with line-tables-only debug info. The full
@@ -226,8 +227,6 @@ jobs:
       - name: Record runtime with Garnet
         if: ${{ matrix.os_label == 'ubuntu' && runner.arch == 'X64' && needs.changes.outputs.cargo_deps == 'true' }}
         uses: garnet-org/action@24833a47c19aad605bb10bcd9b8cad8f318ca187 # v2.6.0
-        with:
-          api_token: ${{ secrets.GARNET_API_TOKEN }}
 
       # The nextest build holds a full set of debug artifacts in
       # target/, which no longer fits in the hosted runner's free disk —
@@ -384,6 +383,8 @@ jobs:
           # this should be removed in the future
           unset PNPM_HOME
           unset XDG_DATA_HOME
+          unset ACTIONS_ID_TOKEN_REQUEST_URL
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
           node .github/scripts/measure-command.mjs \
             --name tests.all \
