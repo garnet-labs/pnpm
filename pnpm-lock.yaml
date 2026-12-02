@@ -217,7 +217,7 @@ snapshots:
 					"version": "4.5.0",
 				},
 				"cspell": "9.8.0",
-				"enhanced-resolve": "5.27.0",
+				"enhanced-resolve": "5.27.1",
 				"esbuild": {
 					"specifier": "^0.28.2",
 					"version": "0.28.2",
@@ -4788,8 +4788,8 @@ snapshots:
 			},
 		},
 
-		"enhanced-resolve@5.27.0": {
-			"integrity": "sha512-Do6BB2xzlcc/odFg+XEYyneAx4T/WfywO71yw9ePS2tVfRsf7JVR4mUeELadIeHzixkzbG5DpluiEFPi2WGfYQ==",
+		"enhanced-resolve@5.27.1": {
+			"integrity": "sha512-QnT3ioXm47iCbUZ4yz+I04XStINU9hslvd0XuifFqp9VjkEP3tOAhmhfbRCn4W5uFlpP76XqzFh4eQ8wRGRWMQ==",
 			"engines": {"node": ">=10.13.0"},
 			"dependencies": {
 				"graceful-fs": "4.2.12",
@@ -5013,7 +5013,7 @@ snapshots:
 			},
 			"dependencies": {
 				"@eslint-community/eslint-utils": "4.10.1",
-				"enhanced-resolve": "5.27.0",
+				"enhanced-resolve": "5.27.1",
 				"eslint-plugin-es-x": "7.8.0",
 				"get-tsconfig": "4.14.3",
 				"globals": "15.15.0",
