@@ -50,8 +50,8 @@ pub(crate) fn execution_paths<'a>(
     }
 }
 
-/// The `bin` directory of the Rust toolchain linked for `dir`, if pnpm manages
-/// the project's toolchain.
+/// The `bin` directory of the Rust toolchain pnpm linked for the project in
+/// `dir`.
 pub(crate) fn rust_bin_dir(config: &Config, dir: &Path) -> Option<PathBuf> {
     if !config.cargo.enabled || !cargo_deps::installs_toolchains(config) {
         return None;
