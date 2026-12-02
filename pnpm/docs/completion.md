@@ -12,7 +12,7 @@ shell names are `bash`, `fish`, `pwsh`, and `zsh`.
 Tab completion suggests project scripts after `pnpm run` and as shortcuts such
 as `pnpm build`.
 
-To setup autocompletion for Bash, run:
+To set up autocompletion for Bash, run:
 
 ```sh
 pnpm completion bash > ~/completion-for-pnpm.bash
