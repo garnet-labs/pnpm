@@ -35,6 +35,7 @@ jobs:
       changesets: ${{ steps.filter.outputs.changesets }}
       docs: ${{ steps.filter.outputs.docs }}
       convergence: ${{ steps.manual.outputs.rust || steps.filter.outputs.convergence }}
+      cargo_deps: ${{ steps.filter.outputs.cargo_deps }}
     steps:
       # Force the full Rust suite on manual runs and in the merge queue.
       # The merge queue tests the merged commit, so path filtering it away
@@ -112,6 +113,9 @@ jobs:
               - '.github/workflows/pacquet-ci.yml'
             changesets:
               - '.changeset/**'
+            cargo_deps:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
             # What decides the lockfile or workspace state either CLI writes,
             # for the job that runs the convergence harnesses through both.
             convergence:
@@ -174,6 +178,7 @@ jobs:
     name: Rust CI / Test / ${{ matrix.os_label }}
     permissions:
       contents: read
+      id-token: write
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true') }}
     # Build the nextest artifacts with line-tables-only debug info. The full
@@ -220,10 +225,8 @@ jobs:
           persist-credentials: false
 
       - name: Record runtime with Garnet
-        if: ${{ matrix.os_label == 'ubuntu' && runner.arch == 'X64' }}
-        uses: garnet-org/action@7106b4f608f40dd8df44e44346066fdccbae4433 # v2.5.3
-        with:
-          api_token: ${{ secrets.GARNET_API_TOKEN }}
+        if: ${{ matrix.os_label == 'ubuntu' && runner.arch == 'X64' && needs.changes.outputs.cargo_deps == 'true' }}
+        uses: garnet-org/action@24833a47c19aad605bb10bcd9b8cad8f318ca187 # v2.6.0
 
       # The nextest build holds a full set of debug artifacts in
       # target/, which no longer fits in the hosted runner's free disk —
