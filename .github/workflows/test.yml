@@ -176,6 +176,8 @@ jobs:
         TEST_CHUNK: ${{ inputs.test_chunk }}
         TEST_CHUNK_TOTAL: ${{ inputs.test_chunk_total }}
       run: |
+        # id-token: write is for Garnet only; pnpm's trusted-publishing tests must not see a CI OIDC token.
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
         benchmark="$BENCHMARK"
         command=(pn pipeline "$TEST_SCRIPT" --include-workspace-root --full --no-cache)
         if [ "$TEST_CHUNK_TOTAL" != "1" ]; then
