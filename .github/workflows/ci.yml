@@ -180,6 +180,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write # Garnet authenticates with GitHub OIDC
     strategy:
       fail-fast: false
       matrix:
@@ -206,8 +207,6 @@ jobs:
       test_chunk_total: '3'
       garnet: ${{ matrix.garnet == true }}
       wait_for_pnpr: true
-    secrets:
-      GARNET_API_TOKEN: ${{ secrets.GARNET_API_TOKEN }}
 
   # Windows chunks start while the Windows pnpr build runs and wait for it
   # inside the job (wait_for_pnpr), so runner startup and installs overlap it.
