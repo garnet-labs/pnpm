@@ -28,13 +28,11 @@ on:
         required: false
         type: boolean
         default: false
-    secrets:
-      GARNET_API_TOKEN:
-        required: false
 
-permissions:
-  actions: read # to wait for the pnpr build job of this run
-  contents: read
+# No `permissions` block: the job inherits its caller's grant (`actions: read`
+# to wait for the pnpr build job, `contents: read`), and only the caller that
+# records with Garnet adds `id-token: write`. Declaring it here would fail the
+# callers that do not grant it.
 
 jobs:
   test:
@@ -60,10 +58,10 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - if: ${{ inputs.garnet }}
-      uses: garnet-org/action@673a06d87748bec49e4d8df22d371b2a3420aba4 # v2.5.2
-      with:
-        api_token: ${{ secrets.GARNET_API_TOKEN }}
+    # Authenticates with GitHub OIDC (the caller grants `id-token: write`), so
+    # no stored token reaches the job. Merge queue runs are not recorded.
+    - if: ${{ inputs.garnet && github.event_name != 'merge_group' }}
+      uses: garnet-org/action@24833a47c19aad605bb10bcd9b8cad8f318ca187 # v2.6.0
     # `pnpm pipeline` installs before it runs anything, but the install has to
     # happen here: the test step is wrapped in a timing wrapper whose result
     # feeds Bencher, and a dependency install inside it would report registry
