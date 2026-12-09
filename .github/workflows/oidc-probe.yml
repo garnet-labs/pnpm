@@ -1,0 +1,26 @@
+name: OIDC probe
+
+on: workflow_dispatch
+
+permissions: {}
+
+env:
+  RELEASE_TOOL_PNPM_VERSION: 11.13.1
+
+jobs:
+  oidc-probe:
+    environment: release
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: garnet-org/action@800806fc092862eab406a1e7fab048a3608cfbef # v2.6.1
+    - name: Install pnpm and Node
+      uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      with:
+        version: ${{ env.RELEASE_TOOL_PNPM_VERSION }}
+        runtime: node@26.5.0
+        install: false
+        token: ''
+    - run: pnpm --version
