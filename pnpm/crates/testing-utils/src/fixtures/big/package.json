@@ -35,7 +35,7 @@
     "express-http-proxy": "^1.6.3",
     "font-awesome": "^4.7.0",
     "fready": "^1.0.0",
-    "glob": "^8.0.3",
+    "glob": "^14.0.6",
     "gulp": "^4.0.2",
     "gulp-concat": "^2.6.1",
     "gulp-csslint": "^1.0.1",
