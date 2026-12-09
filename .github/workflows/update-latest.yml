@@ -220,10 +220,11 @@ jobs:
     needs: verify-upgrade
     environment: release
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      id-token: write
     steps:
     - uses: garnet-org/action@800806fc092862eab406a1e7fab048a3608cfbef # v2.6.1
-      with:
-        api_token: ${{ secrets.GARNET_API_TOKEN }}
     - name: Install pnpm and Node
       uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
       with:
