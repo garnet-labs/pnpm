@@ -9,6 +9,9 @@ reviews:
     - "!**/*.snap"
     - "!**/CHANGELOG.md"
   path_instructions:
+    - path: "**"
+      instructions: |
+        Follow the Garnet runtime evidence section in .agents/skills/review-code/references/REVIEW_GUIDE.md. Find the Garnet App's `Garnet record ready` check and linked Runtime Review comment. Verify the App identity and full current PR head SHA on both. Cite the full SHA, recorded result, and comment link. If evidence is missing, stale, pending, or unverifiable, say so and continue with static review without waiting.
     - path: "**/*"
       instructions: |
         Apply the review framework in .agents/skills/review-code/references/REVIEW_GUIDE.md (it is stack-agnostic and covers pnpm, pacquet, and pnpr). The repo's priority order — security first, performance second, then correctness and conventions — applies to every reviewer. You are one of two bots: to avoid duplicate comments, Qodo provides the primary depth on security and performance while you provide the primary depth on correctness, maintainability, and the documented conventions; always still report any security or performance issue you find. Focus your added depth on: (1) bugs and logic errors; (2) violations of the documented code style, comment rules, and engineering conventions of the stack the changed file belongs to — for the TypeScript CLI see AGENTS.md ("Code Style", "Comments", "Conventions") and CONTRIBUTING.md, and for the Rust stacks see the pnpm/** and pnpr/** instructions below; (3) missed reuse or duplication across the monorepo. Still raise any clear security or performance problem you notice. Do not repeat issues the linters already enforce (eslint for TypeScript, clippy/dylint for Rust). Surface only issues tied to changed code, and name the bug or the specific documented rule that is violated.
@@ -18,6 +21,10 @@ reviews:
     - path: "pnpr/**"
       instructions: |
         pnpr is the pnpm registry server (Rust). For code style, comments, and conventions follow pnpr/AGENTS.md, pnpr/CONTRIBUTING.md, and PHILOSOPHY.md — the TypeScript conventions in the root AGENTS.md do not apply here. .agents/skills/review-code/references/REVIEW_GUIDE.md's framework still applies. Because pnpr is pre-1.0 on the alpha prerelease lane (experimental per PHILOSOPHY.md), storage layouts, internal record formats, configuration keys, and CLI flags are consolidated in place without backward-compatibility fallbacks, aliases, or migration shims between alpha builds.
+  auto_review:
+    # The default branch is always reviewed. Patterns are regular expressions.
+    base_branches:
+      - "^release/.*"
   # Walkthrough poem adds no review value.
   poem: false
   # Required for CodeRabbit to submit approving reviews at all. With this off
@@ -48,6 +55,8 @@ reviews:
       instructions: "Apply when changes affect pnpr, the pnpm registry server (the pnpr/ directory and pnpm/crates/pnpr-* crates)."
 
 knowledge_base:
+  mcp:
+    usage: enabled
   learnings:
     # Only apply learnings from this repository, not shared across other orgs/repos.
     scope: local
