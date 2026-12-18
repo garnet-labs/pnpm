@@ -185,16 +185,14 @@ jobs:
       matrix:
         node: ['22.13.0', '24.0.0', '26.13.1']
         test_chunk: ['1', '2', '3']
+        # The separate recording job is skipped in the merge queue, so keep
+        # its chunk here on merge_group.
+        exclude: ${{ fromJSON(github.event_name == 'merge_group' && '[]' || '[{"node":"24.0.0","test_chunk":"2"}]') }}
         include:
           - node: '22.13.0'
             node_major: '22'
           - node: '24.0.0'
             node_major: '24'
-          # Garnet's post step costs about 100 s, so it runs on one chunk:
-          # the one whose tests finish first.
-          - node: '24.0.0'
-            test_chunk: '2'
-            garnet: true
           - node: '26.13.1'
             node_major: '26'
     uses: $/.github/workflows/test.yml
@@ -204,10 +202,25 @@ jobs:
       platform: blacksmith-8vcpu-ubuntu-2404
       test_chunk: ${{ matrix.test_chunk }}
       test_chunk_total: '3'
-      garnet: ${{ matrix.garnet == true }}
       wait_for_pnpr: true
-    secrets:
-      GARNET_API_TOKEN: ${{ secrets.GARNET_API_TOKEN }}
+
+  test-recorded:
+    name: TS CI / Test / ubuntu (24.0.0, 2)
+    needs: [changes, compile-and-lint]
+    if: ${{ github.event_name != 'merge_group' && !cancelled() && needs.changes.outputs.ts == 'true' && needs.compile-and-lint.result == 'success' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/test.yml
+    with:
+      node: '24.0.0'
+      node_major: '24'
+      platform: blacksmith-8vcpu-ubuntu-2404
+      test_chunk: '2'
+      test_chunk_total: '3'
+      garnet: true
+      wait_for_pnpr: true
 
   # Windows chunks start while the Windows pnpr build runs and wait for it
   # inside the job (wait_for_pnpr), so runner startup and installs overlap it.
@@ -249,6 +262,7 @@ jobs:
       - build-pnpr-linux
       - build-pnpr-windows
       - test
+      - test-recorded
       - test-windows
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
