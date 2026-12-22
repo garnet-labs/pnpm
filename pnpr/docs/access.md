@@ -14,8 +14,8 @@ resource. Passing one check does not skip the checks that follow it.
 2. Token expiry, read-only restrictions, and allowed IP ranges apply before
    the requested operation. Workload credentials additionally restrict the
    registry, packages, and operations they permit.
-3. SCIM deprovisioning rejects the account's credentials. A directory read
-   failure refuses user credentials until a reload succeeds. See
+3. SCIM deprovisioning rejects the account's credentials. If a directory read
+   fails, pnpr rejects user credentials until a reload succeeds. See
    [SCIM provisioning](scim.md) for replica timing and credential revocation.
 4. The resource checks below use that same resolved identity.
 
