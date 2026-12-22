@@ -1,58 +1,17 @@
 use super::{
-    Config,
-    ExecDirs,
-    HashMap,
-    IndexMap,
-    IntoDiagnostic,
-    Mutex,
-    PackageManifest,
-    Path,
-    ProcessTracker,
-    RunArgs,
-    RunError,
-    RunScript,
-    ScheduleGraphOptions,
-    ScriptExit,
-    ScriptOutput,
-    ScriptSelector,
-    TaskCompletion,
-    Value,
-    env,
-    exec_fallback,
-    exit_like,
-    injected_sync::{
-        start_injected_edit_watch,
-        sync_injected_deps_after,
-    },
-    interrupt_count,
-    lifecycle_failure::report_lifecycle_failure,
-    make_node_package_map_option,
-    make_node_require_option,
-    package_map_path_for_execution,
-    pnp_path_for_execution,
-    run_script,
-    schedule_graph,
-    throw_or_filter_hidden_scripts,
+    Config, ExecDirs, HashMap, IndexMap, IntoDiagnostic, Mutex, PackageManifest, Path,
+    ProcessTracker, ReporterType, RunError, RunScript, ScheduleGraphOptions, ScriptExit,
+    ScriptOutput, ScriptSelector, ScriptsPrependNodePath, SyncInjectedDeps, TaskCompletion, Value,
+    env, exec_fallback, exit_like, make_node_package_map_option, make_node_require_option,
+    package_map_path_for_execution, pnp_path_for_execution, run_script, schedule_graph,
+    sync_injected_deps, throw_or_filter_hidden_scripts,
 };
-use crate::cli_args::concurrency_group::{
-    SlotOutcome,
-    acquire_concurrency_group_slot,
-    with_held_group,
-};
-use pnpm_reporter::LogEvent;
 
 /// Shared inputs for running a script, threaded through
 /// [`run_stages`] and [`run_stage`] so neither grows an unwieldy
 /// argument list. The submodule `recursive` builds a per-project
 /// [`RunContext`] and reuses [`run_stages`], so the type and its
 /// fields are visible up to the parent module.
-#[cfg_attr(
-    dylint_lib = "perfectionist",
-    expect(
-        perfectionist::too_many_struct_fields,
-        reason = "The fields are every input of a script spawn, bundled so the stage runners keep a short argument list."
-    )
-)]
 pub(in super::super) struct RunContext<'a> {
     pub(in super::super) manifest: &'a PackageManifest,
     pub(in super::super) dir: &'a Path,
@@ -62,9 +21,6 @@ pub(in super::super) struct RunContext<'a> {
     pub(in super::super) silent: bool,
     pub(in super::super) output: ScriptOutput<'a>,
     pub(in super::super) process_tracker: Option<&'a ProcessTracker>,
-    /// Where pnpm's own notices about the run go. Distinct from the
-    /// streamed script output, which a pipeline may be capturing.
-    pub(in super::super) emit: fn(&LogEvent),
 }
 
 /// Resolve `name` to a runnable main script body, or `Ok(None)` when
@@ -101,8 +57,13 @@ fn resolve_main_script(ctx: &RunContext<'_>, name: &str) -> Result<Option<String
 /// - `main_body` is not `"npx only-allow pnpm"` when `args` is empty
 ///   (otherwise the main stage's [`run_stage`] would no-op).
 ///
-/// Given that, the main stage is guaranteed to actually run, so this
-/// function returns a plain [`ScriptExit`] instead of `Option<ScriptExit>`.
+/// Both callers — single-project [`RunArgs::run`](super::RunArgs::run) and the recursive
+/// runner — validate these conditions before calling: single-project
+/// via [`resolve_main_script`] plus an inline npx-only-allow skip,
+/// recursive via its outer per-project filter. Given that, the main
+/// stage is guaranteed to actually run, so this function returns a
+/// plain [`ScriptExit`] instead of `Option<ScriptExit>` and the callers
+/// don't need to defensively handle a "nothing ran" case.
 ///
 /// On the first non-success stage (pre / main / post) the function
 /// short-circuits and returns that stage's status; the caller decides
@@ -115,7 +76,7 @@ fn resolve_main_script(ctx: &RunContext<'_>, name: &str) -> Result<Option<String
 /// fallback, so the `pre`/`post` substring guard runs against the
 /// resolved `main_body` here.
 /// Run the matched scripts, in parallel when the run allows it. One
-/// script (or a sequential run) needs no scheduler; running it inline
+/// script — or a sequential run — needs no scheduler; running it inline
 /// keeps its output attached to this process.
 pub(super) fn run_selected_scripts(
     ctx: &RunContext<'_>,
@@ -123,10 +84,8 @@ pub(super) fn run_selected_scripts(
     args: &[String],
     concurrency: usize,
 ) -> miette::Result<()> {
-    let tasks: IndexMap<String, Vec<String>> = outcome.scripts
-        .iter()
-        .map(|name| (name.clone(), Vec::new()))
-        .collect();
+    let tasks: IndexMap<String, Vec<String>> =
+        outcome.scripts.iter().map(|name| (name.clone(), Vec::new())).collect();
     let run_script = |name: String| run_one_script(ctx, outcome, &name, args);
     if concurrency == 1 || tasks.len() == 1 {
         for name in tasks.keys() {
@@ -163,42 +122,35 @@ fn run_one_script(
         return TaskCompletion::Passed;
     }
     match run_stages(ctx, name, &main, args) {
-        Ok(exit) if exit.status.success() => TaskCompletion::Passed,
-        Ok(exit) => outcome.fail(name.to_owned(), exit.status),
+        Ok(status) if status.success() => TaskCompletion::Passed,
+        Ok(status) => outcome.fail(name, status),
         Err(error) => outcome.abort(error),
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MissingScript {
-    ReportError,
-    FallbackToExec,
-}
-
-impl RunArgs {
-    /// What a run does when the manifest declares no matching script:
-    /// `--if-present` succeeds, `start` reports [`RunError::NoScriptOrServer`],
-    /// a shorthand invocation falls back to `exec`, and anything else reports
-    /// [`RunError::NoScript`].
-    pub(super) fn no_matching_script(
-        &self,
-        script_name: &str,
-        args: &[String],
-        dirs: ExecDirs<'_>,
-        config: &Config,
-        missing_script: MissingScript,
-    ) -> miette::Result<()> {
-        if self.if_present {
-            return Ok(());
-        }
-        if script_name == "start" {
-            return Err(RunError::NoScriptOrServer.into());
-        }
-        match missing_script {
-            MissingScript::FallbackToExec => exec_fallback(script_name, args, dirs, config),
-            MissingScript::ReportError => Err(RunError::no_script(script_name, args).into()),
-        }
+/// What a run does when the manifest declares no matching script:
+/// `--if-present` succeeds, a shorthand invocation falls back to `exec`,
+/// and anything else is an error.
+pub(super) fn no_matching_script(
+    script_name: &str,
+    args: &[String],
+    dirs: ExecDirs<'_>,
+    config: &Config,
+    reporter: ReporterType,
+    if_present: bool,
+    fallback_to_exec: bool,
+) -> miette::Result<()> {
+    if if_present {
+        return Ok(());
     }
+    if fallback_to_exec {
+        return exec_fallback(script_name, args, dirs, config, reporter);
+    }
+    Err(RunError::NoScript {
+        script: script_name.to_owned(),
+        hint: format!(r#"Command "{script_name}" not found."#),
+    }
+    .into())
 }
 
 /// The scripts the selector matches. Hidden scripts (names starting
@@ -206,10 +158,9 @@ impl RunArgs {
 /// an inherited `npm_lifecycle_event`.
 pub(super) fn selected_scripts(
     manifest: &PackageManifest,
-    dir: &Path,
     script_name: &str,
 ) -> miette::Result<Vec<String>> {
-    let specified = ScriptSelector::new(script_name)?.select_with_start(manifest.value(), dir);
+    let specified = ScriptSelector::new(script_name)?.select_with_start(manifest.value());
     if env::var_os("npm_lifecycle_event").is_some() {
         return Ok(specified);
     }
@@ -220,13 +171,10 @@ pub(super) fn selected_scripts(
 /// non-default linker needs prepended to `NODE_OPTIONS`.
 pub(super) fn script_extra_env(config: &Config, dir: &Path) -> HashMap<String, String> {
     let mut extra_env = config.extra_env_with_node_options();
-    config.add_cas_loader_env(dir, &mut extra_env);
     if let Some(pnp_path) = pnp_path_for_execution(config, dir) {
         let node_options = extra_env.get("NODE_OPTIONS").map(String::as_str);
-        extra_env.insert(
-            "NODE_OPTIONS".to_string(),
-            make_node_require_option(&pnp_path, node_options),
-        );
+        extra_env
+            .insert("NODE_OPTIONS".to_string(), make_node_require_option(&pnp_path, node_options));
     }
     if let Some(package_map_path) = package_map_path_for_execution(config, dir) {
         let node_options = extra_env.get("NODE_OPTIONS").map(String::as_str);
@@ -247,11 +195,11 @@ pub(super) fn script_concurrency(
     parallel: bool,
     sequential: bool,
 ) -> usize {
-    if sequential {
-        return 1;
-    }
     if parallel {
         return script_count;
+    }
+    if sequential {
+        return 1;
     }
     usize::try_from(config.workspace_concurrency).unwrap_or(usize::MAX).max(1)
 }
@@ -287,15 +235,9 @@ impl ScriptOutcome<'_> {
         if failures.is_empty() {
             return Ok(());
         }
-        failures.sort_by_key(|(name, _)| {
-            self.scripts
-                .iter()
-                .position(|script| script == name)
-        });
-        let hint = failures
-            .iter()
-            .map(|(name, exit)| format!("{name}: {exit}"))
-            .collect::<Vec<_>>();
+        failures.sort_by_key(|(name, _)| self.scripts.iter().position(|script| script == name));
+        let hint =
+            failures.iter().map(|(name, exit)| format!("{name}: {exit}")).collect::<Vec<_>>();
         Err(RunError::SomeScriptsFailed {
             failed: failures.len(),
             total: self.scripts.len(),
@@ -304,11 +246,11 @@ impl ScriptOutcome<'_> {
         .into())
     }
 
-    pub(super) fn fail(&self, name: String, exit: ScriptExit) -> TaskCompletion {
+    pub(super) fn fail(&self, name: &str, exit: ScriptExit) -> TaskCompletion {
         self.failures
             .lock()
             .expect("run failure lock is not poisoned")
-            .push((name, exit));
+            .push((name.to_owned(), exit));
         self.cancel_siblings();
         TaskCompletion::Failed
     }
@@ -329,88 +271,43 @@ impl ScriptOutcome<'_> {
     }
 }
 
-/// How a script's stages ended: the status of the stage that ended them,
-/// and whether the user's interrupt ended that stage.
-#[derive(Debug, Clone, Copy)]
-pub(in super::super) struct StageExit {
-    pub(in super::super) status: ScriptExit,
-    pub(in super::super) interrupted: bool,
-}
-
 pub(in super::super) fn run_stages(
     ctx: &RunContext<'_>,
     name: &str,
     main_body: &str,
     args: &[String],
-) -> miette::Result<StageExit> {
-    let project_env = project_extra_env(ctx);
-    let ctx = &RunContext { extra_env: &project_env, ..*ctx };
-    // Held across every stage, so a `pre` script cannot hand the slot
-    // to another process between it and the main script.
-    let cancelled = || ctx.process_tracker.is_some_and(ProcessTracker::is_cancelled);
-    let slot = match acquire_concurrency_group_slot(ctx.config, name, ctx.emit, &cancelled)? {
-        SlotOutcome::Ungated => return run_script_stages(ctx, name, main_body, args),
-        SlotOutcome::Held(slot) => slot,
-        // The callers read the tracker after a script ends, as they do for
-        // a child the cancellation killed.
-        SlotOutcome::Cancelled => {
-            return Ok(StageExit { status: ScriptExit::Emulated(1), interrupted: false });
-        }
-    };
-    let held_env = with_held_group(ctx.extra_env, slot.group());
-    run_script_stages(&RunContext { extra_env: &held_env, ..*ctx }, name, main_body, args)
-}
-
-fn project_extra_env(ctx: &RunContext<'_>) -> HashMap<String, String> {
-    let mut env = ctx.extra_env.clone();
-    ctx.config.prepend_project_node_path::<pnpm_config::Host>(
-        &mut env,
-        ctx.dir,
-        &project_modules_dir(ctx),
-    );
-    env
-}
-
-fn project_modules_dir(ctx: &RunContext<'_>) -> std::path::PathBuf {
-    let project_name = ctx.manifest
-        .value()
-        .get("name")
-        .and_then(Value::as_str);
-    ctx.config.project_modules_dir(ctx.dir, project_name)
-}
-
-fn run_script_stages(
-    ctx: &RunContext<'_>,
-    name: &str,
-    main_body: &str,
-    args: &[String],
-) -> miette::Result<StageExit> {
-    // Joined before the hardlink sync below, including when a stage fails.
-    let watch = start_injected_edit_watch(ctx, name);
+) -> miette::Result<ScriptExit> {
     let mut main_status = None;
     for (stage, script) in
         get_run_script_stages(ctx.manifest, name, main_body, ctx.config.enable_pre_post_scripts)
     {
         let is_main = stage == name;
-        let Some(exit) = run_stage(ctx, &stage, &script, if is_main { args } else { &[] })? else {
+        let Some(status) = run_stage(ctx, &stage, &script, if is_main { args } else { &[] })?
+        else {
             continue;
         };
         // A failing stage stops the script, and its status is the
         // script's.
-        if !exit.status.success() {
-            drop(watch);
-            return Ok(exit);
+        if !status.success() {
+            return Ok(status);
         }
         if is_main {
-            main_status = Some(exit);
+            main_status = Some(status);
         }
     }
     let main_status = main_status.expect(
         "caller validated main_body is neither empty nor the args-less `npx only-allow pnpm` no-op",
     );
 
-    drop(watch);
-    sync_injected_deps_after(ctx, name)?;
+    if ctx.config.sync_injected_deps_after_scripts.iter().any(|script| script == name) {
+        sync_injected_deps(&SyncInjectedDeps {
+            pkg_name: ctx.manifest.value().get("name").and_then(Value::as_str),
+            pkg_root_dir: ctx.dir,
+            workspace_dir: ctx.config.workspace_dir.as_deref(),
+            // Read before the script ran, so a bin it drops can still be named.
+            manifest_before_scripts: Some(ctx.manifest.value()),
+        })?;
+    }
 
     Ok(main_status)
 }
@@ -433,10 +330,7 @@ fn get_run_script_stages(
     main_body: &str,
     enable_pre_post_scripts: bool,
 ) -> Vec<(String, String)> {
-    let scripts = manifest
-        .value()
-        .get("scripts")
-        .and_then(Value::as_object);
+    let scripts = manifest.value().get("scripts").and_then(Value::as_object);
     let mut stages = vec![(name.to_string(), main_body.to_string())];
     if !enable_pre_post_scripts {
         return stages;
@@ -463,8 +357,8 @@ fn get_run_script_stages(
 /// Run one lifecycle stage. Returns `Ok(None)` when pnpm's per-stage
 /// no-op guards apply (empty body, or `npx only-allow pnpm` with no
 /// args), so the caller can record "didn't actually run" without
-/// inventing a synthetic exit. A non-success status is
-/// returned to the caller, single-project `RunArgs::run` exits with
+/// inventing a synthetic exit. A non-success [`ScriptExit`] is
+/// returned to the caller — single-project `RunArgs::run` exits with
 /// the code; recursive `run_recursive` records `Failure` and decides
 /// whether to bail.
 pub(in super::super) fn run_stage(
@@ -472,55 +366,66 @@ pub(in super::super) fn run_stage(
     stage: &str,
     script: &str,
     args: &[String],
-) -> miette::Result<Option<StageExit>> {
+) -> miette::Result<Option<ScriptExit>> {
     // The `npx only-allow pnpm` guard script is a no-op, so a lifecycle
     // stage whose final command is exactly that string is skipped. Args
     // are appended *before* this check, so a stage invoked with args
     // (which lengthen the command past the literal) is never skipped;
     // pre/post stages always pass `args = &[]`.
+    if args.is_empty() && script == "npx only-allow pnpm" {
+        return Ok(None);
+    }
     // An empty script body is a no-op: any stage whose (post-arg) command
     // is falsy is skipped, and pre/post are gated on the body being
     // truthy, so an empty `pre<name>`/`post<name>` never runs.
-    if (args.is_empty() && script == "npx only-allow pnpm") || script.is_empty() {
+    if script.is_empty() {
         return Ok(None);
     }
 
-    let modules_bin_dir = project_modules_dir(ctx).join(".bin");
-    let interrupts_before = interrupt_count();
     let status = run_script(&RunScript {
-        environment: super::script_environment(ctx.config, ctx.init_cwd, ctx.extra_env),
-        execution: pnpm_executor::ScriptExecutionOptions {
-            extra_bin_paths: &crate::ecosystem_install::execution_paths(
-                ctx.config, ctx.dir, ctx.dir,
-            ),
-            node_gyp_bin: None,
-            shell: ctx.config.script_shell.as_deref().map(Path::new),
-            shell_emulator: ctx.config.shell_emulator,
-            wd_bin_dir: Some(&modules_bin_dir),
-        },
-        invocation: pnpm_executor::ScriptInvocation { stage, script, args },
         manifest: ctx.manifest.value(),
-
+        stage,
+        script,
+        args,
         pkg_root: ctx.dir,
-
+        init_cwd: ctx.init_cwd,
+        extra_bin_paths: &crate::python::execution_paths(ctx.config, ctx.dir),
+        script_shell: ctx.config.script_shell.as_deref().map(Path::new),
+        shell_emulator: ctx.config.shell_emulator,
+        scripts_prepend_node_path: exec_scripts_prepend_node_path(
+            ctx.config.scripts_prepend_node_path,
+        ),
+        node_execpath: None,
+        npm_execpath: None,
+        user_agent: Some(&ctx.config.user_agent),
+        extra_env: ctx.extra_env,
         silent: ctx.silent,
         output: ctx.output,
         process_tracker: ctx.process_tracker,
     })
     .map_err(miette::Report::new)?;
 
-    // A script the user interrupted while it ran is not a lifecycle
-    // failure. The interrupt ended it, and the status it leaves is the
-    // shell's rather than the script's: on Windows, `cmd` ends with
-    // `STATUS_CONTROL_C_EXIT` and PowerShell with 1 once the console's
-    // `Ctrl+C` has reached them, and a Bourne shell re-raises `SIGINT`.
-    // pnpm still ends the way the script did, so the terminal shows an
-    // interrupted command and nothing else (pnpm/pnpm#16579). A script
-    // that fails on its own after an earlier stage handled an interrupt
-    // is still reported.
-    let interrupted = !status.success() && interrupt_count() != interrupts_before;
-    if !status.success() && !interrupted {
-        report_lifecycle_failure(ctx, status, stage);
+    if !status.success() {
+        // The `test` stage gets a fixed message; a numeric exit code is
+        // reported verbatim; a signal-terminated child (no code) is
+        // "Command failed." with no number.
+        if stage == "test" {
+            eprintln!("[ELIFECYCLE] Test failed. See above for more details.");
+        } else if let Some(code) = status.code() {
+            eprintln!("[ELIFECYCLE] Command failed with exit code {code}.");
+        } else {
+            eprintln!("[ELIFECYCLE] Command failed.");
+        }
     }
-    Ok(Some(StageExit { status, interrupted }))
+    Ok(Some(status))
+}
+
+pub(crate) fn exec_scripts_prepend_node_path(
+    value: pnpm_config::ScriptsPrependNodePath,
+) -> ScriptsPrependNodePath {
+    match value {
+        pnpm_config::ScriptsPrependNodePath::Always => ScriptsPrependNodePath::Always,
+        pnpm_config::ScriptsPrependNodePath::Never => ScriptsPrependNodePath::Never,
+        pnpm_config::ScriptsPrependNodePath::WarnOnly => ScriptsPrependNodePath::WarnOnly,
+    }
 }
