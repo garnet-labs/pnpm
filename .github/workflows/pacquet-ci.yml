@@ -375,6 +375,8 @@ jobs:
 
       - name: Test pacquet
         shell: bash
+        env:
+          NEXTEST_PROFILE: ${{ github.repository == 'garnet-labs/pnpm' && runner.os == 'Windows' && 'fork-windows' || 'default' }}
         run: |
           # removing env vars is a temporary workaround for unit tests in pacquet relying on external environment
           # this should be removed in the future

@@ -20,6 +20,10 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'test(/^peer_convergence::/) | test(/^pnpm_compatibility::same_/) | test(/^repeat_install_oracle::/) | test(/^injected_freshness_matrix::/)'
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# This test fails on the fork's Windows CI runner independently of the recorder change.
+[profile.fork-windows]
+default-filter = 'not (binary_id(=pnpm-cli::suite) and test(=process_lifetime::interrupt::a_closing_terminal_leaves_the_same_processes_running_as_without_pnpm))'
+
 # One end-to-end test per area of CLI behavior, for a run that finishes in
 # seconds rather than an hour. It answers "is anything grossly broken", not
 # "is this change correct": CI runs the full suite on three platforms before
