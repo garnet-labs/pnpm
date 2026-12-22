@@ -206,7 +206,8 @@ fn declares_tar_tarballs(name: &str, file: &RegistryFile) -> Result<bool, Regist
     Ok(true)
 }
 
-/// The serving config, ecosystem and claimed patterns of one `hosted:` registry.
+/// Validate a `hosted:` registry's namespace and collect its package claims.
+/// Namespaces must be unique within each ecosystem.
 pub(super) fn build_hosted_entry(
     name: &str,
     registry: HostedFile,
