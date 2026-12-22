@@ -19,6 +19,7 @@ const END_LINE_RE = /^<!-- garnet:evidence:end -->[ \t]*\r?$/m
 const COMMIT_RE = /<!--\s*garnet:commit\s+([0-9a-f]{40})\s*-->/
 const SUMMARY_RE = /<!-- garnet:summary (\{.*?\}) -->/
 const BODY_LIMIT = 65536
+const READY_AFTER_RECORD = /^<!-- garnet:ready-after-record(?: ([0-9a-f]{40}))? -->$/m
 const TRUSTED_AUTHORS = new Set([
   "garnet-runtime-review[bot]",
   "garnet-runtime-review-dev[bot]",
@@ -33,7 +34,7 @@ const prNumber = process.env.PR_NUMBER
 const headSha = process.env.HEAD_SHA
 
 async function github(path, init = {}) {
-  const res = await fetch(`${api}${path}`, {
+  const res = await fetch(init.url ?? `${api}${path}`, {
     ...init,
     headers: {
       Accept: "application/vnd.github+json",
@@ -213,24 +214,71 @@ function upsert(body, block) {
   return `${body.trimEnd()}\n\n${block}\n`
 }
 
+function hasAmbiguousDelimiters(body) {
+  const begins = [...body.matchAll(new RegExp(BEGIN_LINE_RE, "gm"))]
+  const ends = [...body.matchAll(new RegExp(END_LINE_RE, "gm"))]
+  if (begins.length === 0 && ends.length === 0) return false
+  return begins.length !== 1 || ends.length !== 1 || begins[0].index > ends[0].index
+}
+
 /** A pointer or an earlier snapshot is not an inline copy of the current record. */
 export function hasCurrentMirror(body, comment, head) {
-  if (typeof body !== "string" || hasDelimiterCollision(comment.body)) return false
+  if (typeof body !== "string" || hasAmbiguousDelimiters(body) || hasDelimiterCollision(comment.body)) return false
   const block = renderEvidenceSection(comment, head, Infinity)
   return body.includes(block) && upsert(body, block) === body
 }
 
-async function main() {
+function eligibleDraft(pr, head) {
+  if (pr.state !== "open" || pr.draft !== true || pr.head?.sha !== head
+    || pr.head.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) return false
+  const optIn = READY_AFTER_RECORD.exec(removeSection(pr.body ?? ""))
+  return optIn !== null && optIn[1] !== head
+}
+
+async function markReady(path, pr) {
+  if (!eligibleDraft(pr, headSha)) return
+  const checks = await github(`/repos/${repo}/commits/${headSha}/check-runs?check_name=Garnet%20record%20ready&app_id=1249875&per_page=100`)
+  if (!(checks.check_runs ?? []).some((check) => check.name === "Garnet record ready" && check.head_sha === headSha
+    && check.app?.id === 1249875 && check.status === "completed" && check.conclusion === "success")) return
+  const record = selectEvidenceComment(await listComments(), headSha)
+  const current = await github(path)
+  if (!eligibleDraft(current, headSha) || record === null || !hasCurrentMirror(current.body, record, headSha)) return
+  const result = await github("/graphql", {
+    url: process.env.GITHUB_GRAPHQL_URL ?? `${api}/graphql`,
+    method: "POST",
+    body: JSON.stringify({
+      query: "mutation ($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft headRefOid } } }",
+      variables: { id: current.node_id },
+    }),
+  })
+  const ready = result.data?.markPullRequestReadyForReview?.pullRequest
+  if (result.errors?.length || ready?.isDraft !== false) throw new Error("GitHub did not mark the pull request ready for review.")
+  console.log(`Marked pull request ${prNumber} ready for review.`)
+  if (ready.headRefOid === headSha && (process.env.GARNET_REVIEWERS ?? "").split(",").includes("coderabbit")) {
+    await github(`/repos/${repo}/issues/${prNumber}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body: `<!-- garnet:rereview-sent ${headSha} coderabbit -->\nCodeRabbit: ready for review` }),
+    })
+  }
+}
+
+/** Sync the PR body before promoting an eligible draft. */
+export async function main() {
   if (!process.env.GITHUB_TOKEN || !repo || !prNumber || !headSha) {
     throw new Error("GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER and HEAD_SHA are required")
   }
-  const pr = await github(`/repos/${repo}/pulls/${prNumber}`)
-  if (pr.head?.sha !== headSha) {
+  const path = `/repos/${repo}/pulls/${prNumber}`
+  const pr = await github(path)
+  if (pr.head?.sha !== headSha || pr.state !== "open") {
     console.log(`PR head moved (${pr.head?.sha?.slice(0, 7)} != ${headSha.slice(0, 7)}); not mirroring a stale record.`)
     return
   }
-  const comment = selectEvidenceComment(await listComments(), headSha)
   const currentBody = pr.body ?? ""
+  if (hasAmbiguousDelimiters(currentBody)) {
+    console.log("Evidence delimiters are ambiguous; not replacing description text.")
+    return
+  }
+  const comment = selectEvidenceComment(await listComments(), headSha)
   const bodyWithoutSection = removeSection(currentBody)
   const block = comment
     ? renderEvidenceSection(comment, headSha, BODY_LIMIT - bodyWithoutSection.length)
@@ -238,19 +286,21 @@ async function main() {
   const nextBody = upsert(currentBody, block)
   if (nextBody === currentBody) {
     console.log("Evidence section already current; nothing to do.")
-    return
+  } else {
+    if (nextBody.length > BODY_LIMIT) return
+    const current = await github(path)
+    if (current.head?.sha !== headSha || current.state !== "open" || (current.body ?? "") !== currentBody) return
+    await github(path, {
+      method: "PATCH",
+      body: JSON.stringify({ body: nextBody }),
+    })
+    console.log(
+      comment
+        ? `Mirrored head-bound record (comment ${comment.id}) into the PR description.`
+        : "No head-bound record found; description section states evidence is missing.",
+    )
   }
-  const current = await github(`/repos/${repo}/pulls/${prNumber}`)
-  if (current.head?.sha !== headSha || current.state !== "open" || (current.body ?? "") !== currentBody) return
-  await github(`/repos/${repo}/pulls/${prNumber}`, {
-    method: "PATCH",
-    body: JSON.stringify({ body: nextBody }),
-  })
-  console.log(
-    comment
-      ? `Mirrored head-bound record (comment ${comment.id}) into the PR description.`
-      : "No head-bound record found; description section states evidence is missing.",
-  )
+  if (comment !== null) await markReady(path, pr)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()

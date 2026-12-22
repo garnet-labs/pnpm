@@ -17,7 +17,7 @@ on: # zizmor: ignore[dangerous-triggers] default branch only, no pull request co
   check_run:
     types: [completed]
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
 
 permissions: {}
 
@@ -25,7 +25,9 @@ jobs:
   resolve:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
-      || github.event_name == 'pull_request_target'
+      || (github.event_name == 'pull_request_target'
+          && (github.event.action != 'edited'
+              || (github.event.changes.body != null && github.event.sender.login != 'github-actions[bot]')))
       || (github.event_name == 'check_run'
           && github.event.check_run.app.id == 1249875
           && github.event.check_run.name == 'Garnet record ready'
