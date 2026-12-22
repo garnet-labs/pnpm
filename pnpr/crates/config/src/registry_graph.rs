@@ -34,8 +34,8 @@ use super::{
     resolve_upstream_config,
 };
 
-/// Turn a static [`RegistryConfigError`] into the server-wide config error so a
-/// bad registry set fails startup and config reload like any other.
+/// Report an invalid registry graph as a server configuration error during
+/// startup or configuration reload.
 pub(super) fn registry_err(err: &RegistryConfigError) -> RegistryError {
     RegistryError::InvalidConfig { reason: err.to_string() }
 }
