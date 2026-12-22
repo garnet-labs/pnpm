@@ -375,6 +375,8 @@ jobs:
 
       - name: Test pacquet
         shell: bash
+        env:
+          NEXTEST_PROFILE: ${{ github.repository == 'garnet-labs/pnpm' && runner.os == 'Windows' && 'fork-windows' || 'default' }}
         run: |
           # removing env vars is a temporary workaround for unit tests in pacquet relying on external environment
           # this should be removed in the future
@@ -803,6 +805,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Record runtime with Garnet
+        if: >-
+          runner.arch == 'X64'
+          && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && needs.changes.outputs.docs == 'true'
+          && needs.changes.outputs.rust == 'false'
+        uses: garnet-org/action@7106b4f608f40dd8df44e44346066fdccbae4433 # v2.5.3
+        with:
+          api_token: ${{ secrets.GARNET_API_TOKEN }}
 
       - uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
         with:
