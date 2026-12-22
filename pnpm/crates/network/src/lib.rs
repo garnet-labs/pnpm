@@ -1,103 +1,23 @@
-pub(crate) use pnpm_process as process;
-
-#[cfg(target_family = "wasm")]
-extern crate pnpm_http as reqwest;
-
-pub use address_guard::{
-    AddressGuard,
-    GuardedDnsResolver,
-    is_public_address,
-};
 pub use auth::{
-    AuthHeaders,
-    AuthHeadersByScope,
-    DEFAULT_REGISTRY_SCOPE,
-    LocalFetch,
-    LocalResponse,
-    MetadataCacheScope,
-    UpstreamRouteHook,
-    base64_encode,
-    base64_encode_bytes,
-    hide_auth_information,
-    is_url_secure_for_credentials,
-    nerf_dart,
-    normalize_auth_key,
-    redact_and_sanitize,
-    redact_and_sanitize_multiline,
-    redact_npm_auth_key,
-    redact_url_credentials,
-    redact_url_for_display,
-    strip_insecure_url_credentials,
+    AuthHeaders, AuthHeadersByScope, DEFAULT_REGISTRY_SCOPE, MetadataCacheScope, UpstreamRouteHook,
+    base64_encode, base64_encode_bytes, hide_auth_information, is_url_secure_for_credentials,
+    nerf_dart, normalize_auth_key, redact_and_sanitize, redact_and_sanitize_multiline,
+    redact_npm_auth_key, redact_url_credentials, redact_url_for_display,
 };
-pub use certificates::bundled_root_certs;
-pub use client_builder::{
-    default_network_concurrency,
-    native_dns_resolver,
-};
-pub use error_chain::{
-    is_permanent_error,
-    walk_reqwest_chain,
-};
-pub use limited_body::{
-    BodyChunks,
-    LimitedBody,
-    read_limited_body,
-    read_limited_self_delimiting_body,
-    read_self_delimiting_body,
-};
-pub use package_request::PackageRequest;
-pub use proxy::{
-    NoProxySetting,
-    ProxyConfig,
-    ProxyError,
-};
-pub use redirect_guard::{
-    RedirectGuard,
-    is_blocked_redirect,
-    origins_redirect_guard,
-};
-pub use requests::{
-    HeadError,
-    ScopedGetOptions,
-    scoped_redirect_auth,
-};
+pub use client_builder::{RedirectGuard, default_network_concurrency, native_dns_resolver};
+pub use limited_body::{LimitedBody, read_limited_body};
+pub use proxy::{NoProxySetting, ProxyConfig, ProxyError};
 pub use retry::{
-    RetryOpts,
-    retry_async,
-    send_with_retry,
-    send_with_retry_at_priority,
-    should_retry_status,
+    RetryOpts, retry_async, send_with_retry, send_with_retry_at_priority, should_retry_status,
 };
-pub use tls::{
-    PerRegistryTls,
-    RegistryTls,
-    TlsConfig,
-    TlsError,
-};
-pub use token_helper::{
-    TokenHelperOutput,
-    TokenHelperRunner,
-};
-pub use url_encoding::{
-    canonicalize_npm_registry_url,
-    encode_package_name,
-    encode_uri_component,
-    escaped_package_name,
-    normalize_registry_url,
-    percent_decode_str,
-};
+pub use tls::{PerRegistryTls, RegistryTls, TlsConfig, TlsError};
+pub use token_helper::{TokenHelperOutput, TokenHelperRunner};
+pub use url_encoding::{encode_package_name, encode_uri_component, percent_decode_str};
 
-mod address_guard;
 mod auth;
-mod error_chain;
-mod host_socket_limit;
 mod limited_body;
-mod origin_gate;
-mod package_request;
 mod priority_semaphore;
 mod proxy;
-mod redirect_guard;
-mod registry_limit;
 mod retry;
 #[cfg(test)]
 mod tests;
@@ -106,53 +26,21 @@ mod token_helper;
 
 mod url_encoding;
 
-use host_socket_limit::HostSocketLimit;
-use origin_gate::{
-    OriginLimits,
-    OriginPermit,
-};
-use priority_semaphore::{
-    Permit,
-    PrioritySemaphore,
-};
-use proxy::{
-    NoProxyMatcher,
-    parse_proxy_url,
-    strip_userinfo,
-};
-use registry_limit::RegistryLimits;
-#[cfg(not(target_family = "wasm"))]
-use reqwest::dns::Addrs;
+use priority_semaphore::{Permit, PrioritySemaphore};
+use proxy::{NoProxyMatcher, parse_proxy_url, strip_userinfo};
 use reqwest::{
-    Certificate,
-    Client,
-    Identity,
-    Proxy,
-    dns::{
-        Name,
-        Resolve,
-        Resolving,
-    },
-    header::{
-        HeaderMap,
-        HeaderValue,
-        USER_AGENT,
-    },
+    Certificate, Client, Identity, Proxy,
+    dns::{Addrs, Name, Resolve, Resolving},
+    header::{HeaderMap, HeaderValue, USER_AGENT},
 };
 use std::{
-    collections::BTreeMap,
+    collections::HashMap,
     num::NonZeroUsize,
     ops::Deref,
-    sync::{
-        Arc,
-        LazyLock,
-    },
-    time::{
-        Duration,
-        Instant,
-    },
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Fallback `User-Agent` for the install client's no-config
 /// constructors ([`ThrottledClient::new_for_installs`]) and for the case where a
@@ -174,20 +62,20 @@ pub const DEFAULT_USER_AGENT: &str = "pnpm";
 
 /// Permit priority used by [`ThrottledClient::acquire`] /
 /// [`ThrottledClient::acquire_for_url`] for callers that don't pass an
-/// explicit one. Marks the request as latency class (packument and
-/// other metadata fetches that gate resolution progress) served FIFO
+/// explicit one. Marks the request as latency class — packument and
+/// other metadata fetches that gate resolution progress — served FIFO
 /// and preferred over size-prioritized downloads beyond the downloads'
-/// reserved share of the pool (see the priority semaphore module
-/// docs for the grant policy).
+/// reserved share of the pool (see the `priority_semaphore` module
+/// docs for the two-class grant policy).
 pub const UNPRIORITIZED: u64 = u64::MAX;
 
 /// Priority sentinel for the background class: metadata fetches whose
 /// deadline is the end of the install rather than the next resolution
-/// step, the lockfile-verification fan-out. A background request is
+/// step — the lockfile-verification fan-out. A background request is
 /// granted a slot only when no [`UNPRIORITIZED`] (latency-class)
 /// request is queued, so bulk verification never queue-jumps the
 /// resolver's critical-path packument fetches (see the
-/// priority semaphore module docs for the full grant policy).
+/// `priority_semaphore` module docs for the full grant policy).
 pub const BACKGROUND: u64 = u64::MAX - 1;
 
 /// Highest priority a throughput-class (download) request may carry.
@@ -210,14 +98,6 @@ pub const DEFAULT_FETCH_WARN_TIMEOUT_MS: u64 = 10_000;
 /// `fetchMinSpeedKiBps` default of `50`.
 pub const DEFAULT_FETCH_MIN_SPEED_KI_BPS: u64 = 50;
 
-/// Default ceiling, in bytes, on the summed size of the files one package
-/// archive may unpack to: the `maxTarballUnpackedSize` default of 4 GiB.
-pub const DEFAULT_MAX_TARBALL_UNPACKED_SIZE: u64 = 4 * 1024 * 1024 * 1024;
-
-/// Default socket limit per host/origin when `maxSockets` is not explicitly configured
-/// (used for proxied connections, matching undici / pnpm v11).
-pub const DEFAULT_MAX_SOCKETS: usize = 50;
-
 /// Tunable network knobs threaded into the install client: the
 /// `networkConcurrency`, `fetchTimeout`, `fetchWarnTimeoutMs`,
 /// `fetchMinSpeedKiBps`, and `userAgent` settings.
@@ -226,7 +106,7 @@ pub const DEFAULT_MAX_SOCKETS: usize = 50;
 /// resolved values here.
 #[derive(Debug, Clone)]
 pub struct NetworkSettings {
-    /// Maximum number of concurrent in-flight network requests, the
+    /// Maximum number of concurrent in-flight network requests — the
     /// semaphore size. Default: [`default_network_concurrency`].
     pub network_concurrency: usize,
 
@@ -247,11 +127,6 @@ pub struct NetworkSettings {
     /// Value of the `User-Agent` header sent on every request.
     /// Default: [`DEFAULT_USER_AGENT`].
     pub user_agent: String,
-
-    /// The `networkConcurrency` of each `registries` entry that sets one,
-    /// keyed by registry URL. Caps the requests in flight to that registry's
-    /// origin, within [`Self::network_concurrency`]. Default: empty.
-    pub network_concurrency_by_registry: BTreeMap<String, NonZeroUsize>,
 }
 
 impl Default for NetworkSettings {
@@ -262,68 +137,93 @@ impl Default for NetworkSettings {
             fetch_warn_timeout: Duration::from_millis(DEFAULT_FETCH_WARN_TIMEOUT_MS),
             fetch_min_speed_ki_bps: DEFAULT_FETCH_MIN_SPEED_KI_BPS,
             user_agent: DEFAULT_USER_AGENT.to_string(),
-            network_concurrency_by_registry: BTreeMap::new(),
         }
     }
 }
 
 /// Wrapper around [`Client`] with a concurrent request limit enforced
-/// by a priority-ordered semaphore.
+/// by a priority-ordered semaphore (`priority_semaphore` module).
 ///
 /// Holds a default [`Client`] for the top-level proxy / TLS config
 /// plus an optional map of per-registry clients keyed by nerf-darted
 /// URI. [`Self::acquire_for_url`] picks the right client based on the
 /// request URL (a 5-step fallback), and [`Self::acquire`] always uses
-/// the default client. The semaphore is shared across both, bounding
+/// the default client. The semaphore is shared across both — bounding
 /// the total
 /// concurrent socket count regardless of which registry a request
 /// targets.
 ///
-/// When the pool saturates, freed slots are granted by the class policy
-/// in the priority semaphore module docs.
+/// When the pool saturates, freed slots are granted by a two-class
+/// policy (see the `priority_semaphore` module docs): requests
+/// acquired without an explicit priority ([`Self::acquire`],
+/// [`Self::acquire_for_url`]) form the FIFO latency class (typically
+/// metadata fetches gating resolution progress), while downloads pass
+/// their estimated pipeline work through
+/// [`Self::acquire_for_url_with_priority`] and are guaranteed a
+/// reserved share of the pool, granted most-expensive-first — so the
+/// longest download jobs start early and neither class starves the
+/// other.
 #[derive(Debug)]
 pub struct ThrottledClient {
     semaphore: PrioritySemaphore,
-    default_clients: ClientSet,
+    default_clients: ClientPair,
     /// Per-registry clients keyed by nerf-darted URI. Empty when no
     /// `//host/:cert=…` / `:key=…` / `:ca=…` / `:cafile=…` /
-    /// `:certfile=…` / `:keyfile=…` `.npmrc` entries are present,
+    /// `:certfile=…` / `:keyfile=…` `.npmrc` entries are present —
     /// in which case `acquire_for_url` short-circuits to the default
     /// client without paying the routing cost.
-    per_registry: tls::PerRegistryMap<ClientSet>,
-    /// Per-origin socket cap (the `maxSockets` setting), proxy socket cap,
-    /// and the cap a fetch timeout lowers to one request.
-    origin_limits: OriginLimits,
-    /// Effective proxy routing configuration used to determine socket origin.
-    proxy_routing: ProxyRouting,
+    per_registry: tls::PerRegistryMap<ClientPair>,
+    /// Per-origin socket cap (the `maxSockets` setting). `None` (the
+    /// default) leaves the per-origin socket count bounded only by
+    /// `semaphore`; see [`HostSocketLimit`].
+    host_socket_limit: Option<HostSocketLimit>,
     fetch_warn_timeout: Duration,
     fetch_min_speed_ki_bps: u64,
     warning_handler: std::sync::RwLock<fn(&str)>,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct ProxyRouting {
-    pub(crate) https: Option<reqwest::Url>,
-    pub(crate) http: Option<reqwest::Url>,
-    pub(crate) no_proxy: Arc<NoProxyMatcher>,
+#[derive(Debug)]
+struct ClientPair {
+    follow_redirects: Client,
+    no_redirects: Client,
 }
 
-impl ProxyRouting {
-    pub(crate) fn effective_socket_origin(&self, target_url: &str) -> Option<(String, bool)> {
-        let parsed = reqwest::Url::parse(target_url).ok()?;
-        if !self.no_proxy.matches_url(&parsed) {
-            if parsed.scheme() == "https"
-                && let Some(proxy) = &self.https
-            {
-                return origin_of_url(proxy).map(|orig| (orig, true));
-            }
-            if parsed.scheme() == "http"
-                && let Some(proxy) = &self.http
-            {
-                return origin_of_url(proxy).map(|orig| (orig, true));
-            }
-        }
-        origin_of_url(&parsed).map(|orig| (orig, false))
+impl ClientPair {
+    fn select(&self, follow_redirects: bool) -> &Client {
+        if follow_redirects { &self.follow_redirects } else { &self.no_redirects }
+    }
+}
+
+/// Per-origin concurrent-connection cap, mirroring undici's `connections`
+/// option (the `maxSockets` setting pnpm applies per registry origin).
+///
+/// Each distinct `scheme://host[:port]` origin gets its own [`Semaphore`] of
+/// `max` permits, minted on first request to that origin. Acquired *before*
+/// the global [`ThrottledClient::semaphore`] so a request waiting on a
+/// saturated origin does not hold a global concurrency slot — that would let a
+/// burst to one origin hoard every global permit and starve other origins.
+#[derive(Debug)]
+struct HostSocketLimit {
+    max: NonZeroUsize,
+    per_origin: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+impl HostSocketLimit {
+    /// Acquire an owned permit for `url`'s origin, or `None` when `url` has no
+    /// parseable `scheme://host` (in which case the request falls back to the
+    /// global concurrency bound alone).
+    async fn acquire(&self, url: &str) -> Option<OwnedSemaphorePermit> {
+        let origin = origin_of(url)?;
+        // Lock only long enough to look up (or mint) the origin's semaphore and
+        // clone its `Arc` — never held across the `.await` below.
+        let semaphore = {
+            let mut map = self.per_origin.lock().expect("host-socket-limit mutex poisoned");
+            Arc::clone(
+                map.entry(origin)
+                    .or_insert_with(|| Arc::new(Semaphore::new(self.max.get()))),
+            )
+        };
+        Some(semaphore.acquire_owned().await.expect("host-socket semaphore is never closed"))
     }
 }
 
@@ -332,12 +232,13 @@ impl ProxyRouting {
 /// with `port() == None`), so an explicit default and the implicit form map to
 /// the same origin key and a `:443` / `:80` variation cannot fragment the
 /// per-origin socket cap; a non-default port (`https://host:8443`) stays
-/// distinct, matching undici's per-origin keying.
-pub(crate) fn origin_of_url(url: &reqwest::Url) -> Option<String> {
-    let host = url.host_str()?;
-    Some(match url.port() {
-        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-        None => format!("{}://{host}", url.scheme()),
+/// distinct — matching undici's per-origin keying.
+fn origin_of(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
     })
 }
 
@@ -355,71 +256,50 @@ pub(crate) fn origin_of_url(url: &reqwest::Url) -> Option<String> {
 /// real concurrent socket count. Under `try_join_all` fan-out the
 /// next batch of permits then `connect()` while previous bodies are
 /// still draining, and the per-process FD count overruns the
-/// platform limit, surfacing as `EMFILE` "too many open files".
+/// platform limit — surfacing as `EMFILE` "too many open files".
 pub struct ThrottledClientGuard<'a> {
     permit: Permit,
     /// The per-origin `maxSockets` permit, held for the same request lifetime
     /// as `permit`. `None` when no `maxSockets` cap is configured or the URL
     /// had no parseable origin.
-    host_permit: Option<Permit>,
-    /// Counts the request against its origin's timeout cap. `None` when the
-    /// URL had no parseable origin.
-    origin_permit: Option<OriginPermit>,
+    host_permit: Option<OwnedSemaphorePermit>,
     client: &'a Client,
-    acquired_at: Instant,
 }
 
 /// A response that retains the global and per-origin permits through body reads.
 pub struct ThrottledResponse {
     response: reqwest::Response,
     _permit: Permit,
-    _host_permit: Option<Permit>,
-    _origin_permit: Option<OriginPermit>,
-    /// How long [`Self::bytes_stream`] waits for each chunk of the body.
-    idle_timeout: Duration,
+    _host_permit: Option<OwnedSemaphorePermit>,
+    body_timeout: Duration,
+    received_at: Instant,
 }
 
 impl ThrottledClientGuard<'_> {
-    /// When the guard got its last concurrency permit. Time a request spent
-    /// queued for its permits is pnpm's own scheduling, so a measurement of
-    /// how long the registry took to answer starts here.
-    #[must_use]
-    pub fn acquired_at(&self) -> Instant {
-        self.acquired_at
-    }
-
     /// Transfer both concurrency permits to the response body owner.
-    /// `idle_timeout` bounds each wait for more of the body, not the whole
-    /// transfer, so a body that keeps arriving is read to its end.
     #[must_use]
     pub fn retain_for_body(
         self,
         response: reqwest::Response,
-        idle_timeout: Duration,
+        body_timeout: Duration,
     ) -> ThrottledResponse {
         ThrottledResponse {
             response,
             _permit: self.permit,
             _host_permit: self.host_permit,
-            _origin_permit: self.origin_permit,
-            idle_timeout,
+            body_timeout,
+            received_at: Instant::now(),
         }
     }
 }
 
 impl ThrottledResponse {
     pub async fn bytes(self) -> Result<bytes::Bytes, reqwest::Error> {
-        let Self {
-            response,
-            _permit,
-            _host_permit,
-            _origin_permit,
-            ..
-        } = self;
+        let Self { response, _permit, _host_permit, .. } = self;
         response.bytes().await
     }
 
-    /// Buffer at most one channel chunk. The idle timeout and cancellation
+    /// Buffer at most one channel chunk. The producer deadline and cancellation
     /// remain active even while the consumer stops polling the stream.
     pub fn bytes_stream(
         mut self,
@@ -427,9 +307,20 @@ impl ThrottledResponse {
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
         let (completion_sender, completion) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
+            let remaining = self.body_timeout.saturating_sub(self.received_at.elapsed());
             let result = tokio::select! {
                 () = sender.closed() => Ok(()),
-                result = self.forward_body(&sender) => result,
+                result = tokio::time::timeout(remaining, async {
+                    while let Some(chunk) = self.response.chunk().await.map_err(std::io::Error::other)? {
+                        if sender.send(chunk).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    Ok(())
+                }) => result.unwrap_or_else(|_| Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "upstream response body deadline exceeded",
+                ))),
             };
             drop(self);
             let _ = completion_sender.send(result);
@@ -447,36 +338,6 @@ impl ThrottledResponse {
     }
 }
 
-impl ThrottledResponse {
-    /// Send each chunk of the body to `sender`. Fails when the next chunk
-    /// takes longer than the idle timeout to arrive, or the reader takes
-    /// longer than it to accept one, so a stalled reader releases the
-    /// permits too.
-    async fn forward_body(
-        &mut self,
-        sender: &tokio::sync::mpsc::Sender<bytes::Bytes>,
-    ) -> std::io::Result<()> {
-        let stalled = |what: &str| {
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("{what} stalled past the timeout"),
-            )
-        };
-        loop {
-            let chunk = tokio::time::timeout(self.idle_timeout, self.response.chunk())
-                .await
-                .map_err(|_| stalled("the upstream response body"))?
-                .map_err(std::io::Error::other)?;
-            let Some(chunk) = chunk else { return Ok(()) };
-            match tokio::time::timeout(self.idle_timeout, sender.send(chunk)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Ok(()),
-                Err(_) => return Err(stalled("the reader of the response body")),
-            }
-        }
-    }
-}
-
 impl Deref for ThrottledResponse {
     type Target = reqwest::Response;
 
@@ -490,7 +351,8 @@ impl std::fmt::Debug for ThrottledResponse {
         formatter
             .debug_struct("ThrottledResponse")
             .field("response", &self.response)
-            .field("idle_timeout", &self.idle_timeout)
+            .field("body_timeout", &self.body_timeout)
+            .field("received_at", &self.received_at)
             .finish_non_exhaustive()
     }
 }
@@ -526,38 +388,48 @@ impl ThrottledClient {
     }
 
     /// Acquire a permit and return a guard granting access to the
-    /// underlying [`Client`].
+    /// underlying [`Client`]. The permit is released when the guard
+    /// is dropped, so callers control how long the request "counts"
+    /// against [`default_network_concurrency`] — typically the full
+    /// `send + body-consume` lifetime, not just `.send()`.
     pub async fn acquire(&self) -> ThrottledClientGuard<'_> {
         let permit = self.semaphore.acquire(UNPRIORITIZED).await;
         ThrottledClientGuard {
             permit,
             host_permit: None,
-            origin_permit: None,
-            client: self.default_clients.select(true, true),
-            acquired_at: Instant::now(),
+            client: &self.default_clients.follow_redirects,
         }
     }
 
     /// Install a per-origin socket cap (the `maxSockets` setting) on this
-    /// client. Absent configuration (`None`) leaves direct origins uncapped
-    /// while capping proxied origins at [`DEFAULT_MAX_SOCKETS`]. An explicit
-    /// `Some(0)` leaves all origins uncapped. `Some(n)` applies `n` as the
-    /// socket limit across all origins. Chained onto [`Self::for_installs`]
-    /// at the install call sites; the client's other constructors leave it
-    /// uncapped.
+    /// client. `None` or `Some(0)` leaves the client uncapped — the per-origin
+    /// socket count then stays bounded only by the global concurrency
+    /// semaphore. Chained onto [`Self::for_installs`] at the install call
+    /// sites; the client's other constructors leave it uncapped.
     #[must_use]
     pub fn with_max_sockets_per_host(mut self, max_sockets: Option<usize>) -> Self {
-        self.origin_limits.sockets = HostSocketLimit::new(max_sockets);
+        self.host_socket_limit = max_sockets
+            .and_then(NonZeroUsize::new)
+            .map(|max| HostSocketLimit { max, per_origin: Mutex::new(HashMap::new()) });
         self
     }
 
     /// Acquire a permit and return a guard granting access to the
     /// per-registry [`Client`] that matches `url`'s nerf-darted form
     /// (falling back to the default client when no override matches).
+    /// The semaphore is shared across all clients, so total concurrent
+    /// socket count stays bounded by [`default_network_concurrency`]
+    /// regardless of which registry the request targets.
+    ///
+    /// Per-URL routing uses a 5-step fallback: exact, then nerf-darted,
+    /// then host without port, then progressively shorter path prefixes,
+    /// then a recursive retry without port. When no per-registry overrides
+    /// are configured (the common case), the routing table is empty
+    /// and the lookup short-circuits to the default client.
     ///
     /// Takes `url` as `&str` so callers don't have to round-trip
     /// `format!("{registry}{name}")` strings through `Url::parse`
-    /// just to satisfy the type signature, the lookup itself works
+    /// just to satisfy the type signature — the lookup itself works
     /// on the raw string form.
     pub async fn acquire_for_url(&self, url: &str) -> ThrottledClientGuard<'_> {
         self.acquire_for_url_with_priority(url, UNPRIORITIZED).await
@@ -567,6 +439,11 @@ impl ThrottledClient {
     /// pool at an explicit `priority` instead of [`UNPRIORITIZED`].
     /// [`BACKGROUND`] selects the background class (bulk verification
     /// metadata); any other value selects the throughput class.
+    /// Tarball downloads pass their estimated pipeline work (0 when
+    /// unknown) so that freed slots go to the most expensive pending
+    /// archive first — the longest download+extract jobs start
+    /// earliest and never end up running alone after the small ones
+    /// drained.
     pub async fn acquire_for_url_with_priority(
         &self,
         url: &str,
@@ -583,20 +460,6 @@ impl ThrottledClient {
         priority: u64,
     ) -> ThrottledClientGuard<'_> {
         self.acquire_for_url_with_priority_and_redirects(url, priority, false).await
-    }
-
-    /// [`Self::acquire_for_url_with_priority`] for an archive download. The
-    /// client sends no `Accept-Encoding` and leaves the response's
-    /// `Content-Encoding` in place, so the caller negotiates and decodes the
-    /// content coding itself.
-    pub async fn acquire_archive_for_url_with_priority(
-        &self,
-        url: &str,
-        priority: u64,
-        follow_redirects: bool,
-    ) -> ThrottledClientGuard<'_> {
-        self.acquire_with_client(url, priority, |clients| clients.select(follow_redirects, false))
-            .await
     }
 }
 
@@ -619,11 +482,6 @@ impl<Inner> Resolve for CappedDnsResolver<Inner>
 where
     Inner: Resolve + 'static,
 {
-    #[cfg(target_family = "wasm")]
-    fn uses_host_resolution(&self) -> bool {
-        self.inner.uses_host_resolution()
-    }
-
     fn resolve(&self, name: Name) -> Resolving {
         let inner = Arc::clone(&self.inner);
         let permits = Arc::clone(&self.permits);
@@ -636,7 +494,7 @@ where
 }
 
 /// Error surface of [`ThrottledClient::for_installs`]. Wraps either a
-/// proxy URL failure or a TLS material failure, the caller gets one
+/// proxy URL failure or a TLS material failure — the caller gets one
 /// error type to handle regardless of which side of `for_installs`
 /// rejected the input.
 #[derive(Debug, derive_more::Display, derive_more::Error, miette::Diagnostic)]
@@ -650,8 +508,8 @@ pub enum ForInstallsError {
 
     /// `network_concurrency` resolved to `0`. A zero-permit semaphore
     /// would make every `acquire` block forever, hanging the install.
-    /// pnpm rejects the same value (its `p-queue` throws
-    /// `Expected concurrency to be a number from 1 and up`) so pacquet
+    /// pnpm rejects the same value — its `p-queue` throws
+    /// `Expected concurrency to be a number from 1 and up` — so pacquet
     /// fails fast rather than deadlock.
     #[display("networkConcurrency must be at least 1")]
     ZeroNetworkConcurrency,
@@ -689,33 +547,15 @@ impl Default for ThrottledClient {
 }
 
 mod certificates;
-#[cfg(target_vendor = "apple")]
-use certificates::is_platform_verifier_available;
 use certificates::{
-    AppliedTls,
-    TrustRoots,
-    apply_tls,
-    load_node_extra_ca_certs,
-    merge_tls,
-};
-
-mod client_set;
-use client_set::{
-    ClientPair,
-    ClientSet,
-    OwnedClientInputs,
+    TrustRoots, apply_tls, bundled_root_certs, load_node_extra_ca_certs, merge_tls,
 };
 
 mod client_builder;
 use client_builder::{
-    CappedDnsResolver,
-    ClientBuildInputs,
-    ClientVariant,
-    build_client_with_root_fallback,
-    configured_proxy,
-    is_redirect_status,
+    CappedDnsResolver, ClientBuildInputs, MAX_REDIRECT_HOPS, build_client_with_root_fallback,
+    configured_proxy, is_redirect_status,
 };
-use redirect_guard::MAX_REDIRECT_HOPS;
 
 mod requests;
 

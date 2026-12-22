@@ -1,49 +1,32 @@
 //! Tests for [`super`]'s proxy plumbing.
+//!
+//! Covers the proxy behaviors that don't require a real proxy listener:
+//!
+//! * `HTTP proxy` — per-URL routing, basic-auth decoding, scheme bypass.
+//! * `SOCKS proxy` — routing decision (live-network case skipped).
+//! * `noProxy` — reverse-dot-segment match, bypass-all literal.
+//! * `Invalid proxy URL` — `ERR_PNPM_INVALID_PROXY`.
+//!
+//! The one HTTP integration test stands up a [`mockito`] server playing
+//! the role of an HTTP proxy and asserts the request arrives with an
+//! absolute-form URI and a decoded `Proxy-Authorization` header.
 
 use super::{
-    AuthHeaders,
-    CappedDnsResolver,
-    ForInstallsError,
-    NetworkSettings,
-    NoProxyMatcher,
-    NoProxySetting,
-    PerRegistryTls,
-    ProxyConfig,
-    ProxyError,
-    ThrottledClient,
-    TlsConfig,
-    TrustRoots,
-    apply_tls,
-    bundled_root_certs,
-    nerf_dart,
-    parse_proxy_url,
-    percent_decode_str,
+    AuthHeaders, CappedDnsResolver, ForInstallsError, NetworkSettings, NoProxyMatcher,
+    NoProxySetting, PerRegistryTls, ProxyConfig, ProxyError, ThrottledClient, TlsConfig,
+    bundled_root_certs, nerf_dart, origin_of, parse_proxy_url, percent_decode_str,
 };
-use crate::{
-    client_builder::{
-        EffectiveTrustRoots,
-        select_trust_roots,
-    },
-    proxy::strip_userinfo,
-};
+use crate::proxy::strip_userinfo;
 use pnpm_testing_utils::env_guard::EnvGuard;
 use reqwest::{
     Url,
-    dns::{
-        Addrs,
-        Name,
-        Resolve,
-        Resolving,
-    },
+    dns::{Addrs, Name, Resolve, Resolving},
 };
 use std::{
     num::NonZeroUsize,
     sync::{
         Arc,
-        atomic::{
-            AtomicUsize,
-            Ordering,
-        },
+        atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -94,7 +77,7 @@ fn list(entries: &[&str]) -> NoProxySetting {
 ///     -out crates/network/tests/fixtures/test-ca.pem
 /// ```
 ///
-/// The private key is discarded, only the cert is committed so the
+/// The private key is discarded — only the cert is committed so the
 /// workspace doesn't carry real key material. Each regeneration
 /// produces a different cert (fresh keypair, fresh serial); that's
 /// fine because nothing pins a specific issuer / fingerprint, the
@@ -114,7 +97,7 @@ const TEST_CA_PEM: &str = include_str!("../tests/fixtures/test-ca.pem");
 /// ```
 ///
 /// The `-traditional` flag pins openssl to PKCS#1 (`-----BEGIN RSA
-/// PRIVATE KEY-----`) instead of the default PKCS#8, which is the
+/// PRIVATE KEY-----`) instead of the default PKCS#8 — which is the
 /// whole point of the regression test below. The cert and key are
 /// self-signed and committed so the test stays deterministic.
 const TEST_CLIENT_PKCS1_CERT: &str = include_str!("../tests/fixtures/test-client-pkcs1.crt");
@@ -146,11 +129,6 @@ async fn drain_until_timed_out(
     }
 }
 
-pub(crate) fn origin_of(url: &str) -> Option<String> {
-    let parsed = reqwest::Url::parse(url).ok()?;
-    super::origin_of_url(&parsed)
-}
-
 mod behavior_capped_dns_resolver_limits;
 
 mod behavior_a_body_that_keeps;
@@ -166,5 +144,3 @@ mod manifests;
 mod files;
 
 mod streaming;
-
-mod unclean_tls_close;
