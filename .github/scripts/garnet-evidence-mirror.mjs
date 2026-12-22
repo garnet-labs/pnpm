@@ -252,7 +252,13 @@ async function markReady(path, pr) {
     }),
   })
   const ready = result.data?.markPullRequestReadyForReview?.pullRequest
-  if (result.errors?.length || ready?.isDraft !== false) throw new Error("GitHub did not mark the pull request ready for review.")
+  if (result.errors?.some((error) => error.type === "FORBIDDEN" && error.message === "Resource not accessible by integration")) {
+    console.warn("GitHub GraphQL: Resource not accessible by integration (markPullRequestReadyForReview). Mark the PR ready on GitHub after checking its record.")
+    return
+  }
+  if (result.errors?.length || ready?.isDraft !== false) {
+    throw new Error(`GitHub did not mark the pull request ready for review. GraphQL errors: ${JSON.stringify(result.errors ?? [])}`)
+  }
   console.log(`Marked pull request ${prNumber} ready for review.`)
   if (ready.headRefOid === headSha && (process.env.GARNET_REVIEWERS ?? "").split(",").includes("coderabbit")) {
     await github(`/repos/${repo}/issues/${prNumber}/comments`, {
