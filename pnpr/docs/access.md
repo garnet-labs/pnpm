@@ -24,9 +24,9 @@ credentials are rejected even for public resources.
 
 ## Package access
 
-[Grants](configuration.md#grants) decide what a caller may do to a package. A
-caller may do an action when any grant that covers the serving registry and
-the package gives the action to a subject the caller matches. Subjects are
+[Grants](configuration.md#grants) determine which package operations a caller
+may perform. A grant applies when it covers both the serving registry and the
+package, and grants the operation to a subject the caller matches. Subjects are
 account IDs, built-in groups, or `team:<teamId>` references to the
 [teams](configuration.md#teams) of the pnpr instance.
 
