@@ -62,7 +62,7 @@ publication requires both `access` and `publish`. A caller without read access
 gets `404`, as does an undeclared owner.
 
 Artifact lists can name a team with `team:<teamId>`. Team membership is
-evaluated the same way as for package grants.
+evaluated the same way as for [package grants](#package-access).
 `$owners` is not valid here. `auth.admins` does not grant implicit artifact access;
 include the admin account ID or one of its teams in the owner's lists.
 
