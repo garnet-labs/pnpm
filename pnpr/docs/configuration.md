@@ -7,10 +7,10 @@ Use `-c` to specify a YAML configuration file. Without `-c`, pnpr looks
 for `config.yaml` in its global configuration directory. If the file does
 not exist, pnpr uses a minimal production configuration.
 
-The config file holds the server settings. The registries pnpr serves live in
-the [database](#registries-in-the-database). On its first start, pnpr
-stores a default set: the public npm registry and a hosted registry for
-private packages.
+The configuration file contains server settings. pnpr stores its registry
+definitions in the [database](#registries-in-the-database). On first start,
+pnpr adds two default registries: the public npm registry and a hosted
+registry for private packages.
 
 A minimal config:
 
