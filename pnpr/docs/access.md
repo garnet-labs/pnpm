@@ -54,7 +54,7 @@ See [Teams from groups](oidc.md#teams-from-groups).
 ## Resolver, artifacts, and pipelines
 
 The resolver requires an authenticated caller. Package reads during resolution
-still apply the grants.
+still follow the package grants described above.
 
 Artifacts, compiler caches, and pipeline records require an authenticated caller
 and a declared `artifacts.owners` entry. Its `access` list permits reads;
