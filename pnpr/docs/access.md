@@ -36,9 +36,8 @@ On first publication it admits an authenticated caller. Accounts listed in
 `auth.admins` also satisfy `$owners`; admin status does not give an action that
 no grant gives `$owners`.
 
-Upstream credentials stay on the server and do not grant the caller access by
-themselves. Reading through an upstream takes `read`, and having it fetched
-takes `cache`.
+Upstream credentials stay on the server. To read a package through an upstream,
+the caller needs `read`. To have pnpr fetch it, the caller also needs `cache`.
 
 ## Teams from OIDC groups and personal tokens
 
