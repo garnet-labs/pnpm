@@ -26,9 +26,10 @@ pnpm --dir ../pnpm.io build
 pnpm --dir ../pnpm.io check-urls
 ```
 
-Adjust the paths to your checkouts. `--preview` replaces the website's generated
-copies of the listed documentation lines with the local sources and leaves the
-other lines as they are. Run it again after editing sources. It does not publish or advance release state.
+Adjust the paths to match your checkouts. The `--preview` option replaces the
+website's generated copies of the selected documentation lines with local
+sources and leaves the other lines unchanged. Rerun the sync command after
+editing the sources. A preview does not publish or advance release state.
 The Documentation workflow performs the same build and URL checks for PRs.
 It pins the website revision for reproducibility; update that revision when
 adopting website tooling changes. Release publication uses the website's current
