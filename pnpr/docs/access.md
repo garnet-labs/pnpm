@@ -24,9 +24,9 @@ credentials are rejected even for public resources.
 
 ## Package access
 
-[Grants](configuration.md#grants) decide what a caller may do to a package. A
-caller may do an action when any grant that covers the serving registry and
-the package gives the action to a subject the caller matches. Subjects are
+[Grants](configuration.md#grants) determine which package operations a caller
+may perform. A grant applies when it covers both the serving registry and the
+package, and grants the operation to a subject the caller matches. Subjects are
 account IDs, built-in groups, or `team:<teamId>` references to the
 [teams](configuration.md#teams) of the pnpr instance.
 
@@ -36,9 +36,8 @@ On first publication it admits an authenticated caller. Accounts listed in
 `auth.admins` also satisfy `$owners`; admin status does not give an action that
 no grant gives `$owners`.
 
-Upstream credentials stay on the server and do not grant the caller access by
-themselves. Reading through an upstream takes `read`, and having it fetched
-takes `cache`.
+Upstream credentials stay on the server. To read a package through an upstream,
+the caller needs `read`. To have pnpr fetch it, the caller also needs `cache`.
 
 ## Teams from OIDC groups and personal tokens
 
