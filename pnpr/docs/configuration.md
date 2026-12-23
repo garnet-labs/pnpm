@@ -3,9 +3,9 @@ id: configuration
 title: Configuration
 ---
 
-pnpr uses a YAML config. When you don't pass `-c`, pnpr looks for a global
-`config.yaml` in its config directory and otherwise falls back to a minimal
-production default.
+Use `-c` to specify a YAML configuration file. Without `-c`, pnpr looks
+for `config.yaml` in its global configuration directory. If the file does
+not exist, pnpr uses a minimal production configuration.
 
 The config file holds the server settings. The registries pnpr serves live in
 the [database](#registries-in-the-database). On its first start, pnpr
