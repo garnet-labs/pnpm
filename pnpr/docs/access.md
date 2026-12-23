@@ -3,8 +3,8 @@ id: access
 title: Access evaluation
 ---
 
-pnpr authenticates a request once, then evaluates the rules for the requested
-resource. Passing one check does not skip the checks that follow it.
+pnpr authenticates each request once, then applies the rules for the requested
+resource. Passing an earlier check does not bypass a later one.
 
 ## Identity and credentials
 
