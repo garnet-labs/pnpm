@@ -42,9 +42,9 @@ takes `cache`.
 
 ## Teams from OIDC groups and personal tokens
 
-An OIDC browser session carries the team memberships earned from its verified
-groups claim. They last for that session. They apply wherever a grant names the
-team, and in artifact rules.
+An OIDC browser session carries team memberships from its verified groups
+claim. Those memberships last for the session and apply in artifact rules and
+wherever a grant names the team.
 
 Personal access tokens do not inherit those session memberships. They use their
 account's team memberships. To give a session and a personal token the same
