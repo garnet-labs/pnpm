@@ -19,6 +19,7 @@ on:
   push:
     branches:
       - main
+      - baseline/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
@@ -203,6 +204,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Record runtime with Garnet
+        if: ${{ matrix.os_label == 'ubuntu' && runner.arch == 'X64' }}
+        uses: garnet-org/action@800806fc092862eab406a1e7fab048a3608cfbef # v2.6.1
+        with:
+          api_token: ${{ secrets.GARNET_API_TOKEN }}
 
       # The nextest build holds a full set of debug artifacts in
       # target/, which no longer fits in the hosted runner's free disk —
