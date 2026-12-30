@@ -221,7 +221,7 @@ jobs:
 
       - name: Record runtime with Garnet
         if: ${{ matrix.os_label == 'ubuntu' && runner.arch == 'X64' }}
-        uses: garnet-org/action@7106b4f608f40dd8df44e44346066fdccbae4433 # v2.5.3
+        uses: garnet-org/action@800806fc092862eab406a1e7fab048a3608cfbef # v2.6.1
         with:
           api_token: ${{ secrets.GARNET_API_TOKEN }}
 
